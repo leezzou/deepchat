@@ -1,5 +1,7 @@
+import { collectBackup, type BackupFiles } from './backupFiles.js'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
+import { CacheWriteError, writeCacheBlob } from '../../shell/cacheBlob.js'
 import { MAX_PORTABLE_BYTES, PortableError } from './portableCrypto.js'
 
 export const remoteName = 'deepchat-backup.dcb'
@@ -61,37 +63,46 @@ function checkStatus(status: number) {
   }
   throw new PortableError('server')
 }
-async function readBounded(response: Response) {
-  if (Number(response.headers.get('content-length')) > MAX_PORTABLE_BYTES) {
+async function readBounded(response: Response, files?: BackupFiles, limit = MAX_PORTABLE_BYTES) {
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel().catch(() => {})
     throw new PortableError('large')
   }
   const stream = response.body?.getReader()
   if (!stream) {
     throw new PortableError('network')
   }
-  const parts: ArrayBuffer[] = []
-  let size = 0
-  try {
+  async function* chunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    let size = 0
     for (;;) {
-      const { done, value } = await stream.read()
+      const { done, value } = await reader.read()
       if (done) {
         break
       }
       size += value.byteLength
-      if (size > MAX_PORTABLE_BYTES) {
+      if (size > limit) {
         throw new PortableError('large')
       }
-      parts.push(new Uint8Array(value).buffer)
+      yield value
     }
-    return new Blob(parts)
+  }
+  try {
+    return await collectBackup(chunks(stream), files)
   } finally {
     await stream.cancel().catch(() => {})
   }
 }
-async function transfer(account: DavAccount, method: Method, name: string, body?: Blob) {
+async function transfer(
+  account: DavAccount,
+  method: Method,
+  name: string,
+  body?: Blob,
+  files?: BackupFiles
+) {
   const { url, authorization } = options(account, name)
   const probe = name !== remoteName
-  if (body && body.size > MAX_PORTABLE_BYTES) {
+  const limit = probe ? 32 : MAX_PORTABLE_BYTES
+  if (body && body.size > limit) {
     throw new PortableError('large')
   }
   try {
@@ -102,14 +113,7 @@ async function transfer(account: DavAccount, method: Method, name: string, body?
       const file = { directory: Directory.Cache, path: cacheFile }
       try {
         if (body) {
-          for (let i = 0; i < body.size; i += 256 * 1024) {
-            const data = encode(new Uint8Array(await body.slice(i, i + 256 * 1024).arrayBuffer()))
-            if (!i) {
-              await Filesystem.writeFile({ ...file, data })
-            } else {
-              await Filesystem.appendFile({ ...file, data })
-            }
-          }
+          await writeCacheBlob(Filesystem, file, body)
         }
         const result = await native.transfer({ url, authorization, cacheFile, method, probe })
         checkStatus(result.status)
@@ -121,7 +125,7 @@ async function transfer(account: DavAccount, method: Method, name: string, body?
         if (!response.ok) {
           throw new PortableError('network')
         }
-        return await readBounded(response)
+        return await readBounded(response, files, limit)
       } finally {
         if (method !== 'DELETE') {
           await Filesystem.deleteFile(file).catch(() => {})
@@ -129,7 +133,7 @@ async function transfer(account: DavAccount, method: Method, name: string, body?
       }
     }
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 120_000)
+    const timer = setTimeout(() => controller.abort(), probe ? 120_000 : 60 * 60_000)
     try {
       const response = await fetch(url, {
         method,
@@ -146,11 +150,18 @@ async function transfer(account: DavAccount, method: Method, name: string, body?
         },
       })
       checkStatus(response.status)
-      return method === 'GET' ? await readBounded(response) : new Blob()
+      return method === 'GET' ? await readBounded(response, files, limit) : new Blob()
     } finally {
       clearTimeout(timer)
     }
   } catch (error) {
+    if (
+      error instanceof CacheWriteError ||
+      (error instanceof DOMException &&
+        ['QuotaExceededError', 'NotReadableError'].includes(error.name))
+    ) {
+      throw new PortableError('local')
+    }
     if (error instanceof PortableError) {
       throw error
     }
@@ -163,7 +174,11 @@ export async function testDavConnection(account: DavAccount) {
   const value = crypto.getRandomValues(new Uint8Array(32))
   await transfer(account, 'PUT', name, new Blob([value]))
   try {
-    const read = new Uint8Array(await (await transfer(account, 'GET', name)).arrayBuffer())
+    const response = await transfer(account, 'GET', name)
+    if (response.size !== value.length) {
+      throw new PortableError('server')
+    }
+    const read = new Uint8Array(await response.arrayBuffer())
     if (read.length !== value.length || !value.every((n, i) => read[i] === n)) {
       throw new PortableError('server')
     }
@@ -173,4 +188,5 @@ export async function testDavConnection(account: DavAccount) {
 }
 export const putEncryptedBackup = (account: DavAccount, blob: Blob) =>
   transfer(account, 'PUT', remoteName, blob)
-export const getEncryptedBackup = (account: DavAccount) => transfer(account, 'GET', remoteName)
+export const getEncryptedBackup = (account: DavAccount, files?: BackupFiles) =>
+  transfer(account, 'GET', remoteName, undefined, files)

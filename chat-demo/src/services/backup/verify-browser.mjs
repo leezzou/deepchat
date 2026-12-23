@@ -11,13 +11,15 @@ import { chromium } from '../../../../tools/node_modules/playwright/index.mjs'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const temporary = await mkdtemp(path.join(tmpdir(), 'deepchat-backup-verification-'))
 const entry = path.join(temporary, 'entry.ts')
+const largeSave = process.argv.includes('--large-save')
 const modules = {
+  ...(largeSave && { cache: 'shell/cacheBlob.ts', files: 'services/backup/backupFiles.ts' }),
   backup: 'services/chat/backup.ts', db: 'services/chat/db.ts', store: 'services/chat/store.ts',
   drafts: 'services/chat/drafts.ts', storage: 'services/backup/storage.ts', automatic: 'services/backup/automatic.ts',
   toast: 'components/base/toastState.ts', settings: 'services/settings.ts', archive: 'services/chat/history/exportArchive.ts',
   toArchive: 'services/chat/history/toArchive.ts', toLocal: 'services/chat/history/toLocal.ts',
   schema: 'services/chat/history/schema.ts', zip: 'services/chat/history/zipWriter.ts',
-  ...(process.argv.includes('--portable') && { crypto: 'services/backup/portableCrypto.ts', dav: 'services/backup/webDav.ts', metadata: 'services/backup/portableMetadata.ts', library: 'services/library/index.ts', modes: 'services/conversationMode/storage.ts' }),
+  ...((largeSave || process.argv.includes('--portable')) && { crypto: 'services/backup/portableCrypto.ts', dav: 'services/backup/webDav.ts', metadata: 'services/backup/portableMetadata.ts', library: 'services/library/index.ts', modes: 'services/conversationMode/storage.ts' }),
 }
 await writeFile(entry, Object.entries(modules).map(([name, file]) =>
   `import * as ${name} from ${JSON.stringify(path.join(root, 'src', file))}`
@@ -35,12 +37,15 @@ await new Promise((resolve, reject) => compiler.run((error, stats) => {
   else {resolve()}
 }))
 const snapshotScale = process.argv.includes('--snapshot-scale')
-const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  args: snapshotScale ? ['--js-flags=--max-old-space-size=96'] : [],
-})
+const launchOptions = { headless: true, executablePath: process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  args: snapshotScale || largeSave ? ['--js-flags=--max-old-space-size=96'] : [],
+}
+const browser = largeSave && !process.argv.includes('--private')
+  ? await chromium.launchPersistentContext('', { ...launchOptions, ignoreHTTPSErrors:true })
+  : await chromium.launch(launchOptions)
 try {
-  if (process.argv.includes('--portable')) {
-    await (await import('./verify-portable.mjs')).verifyPortable(browser,temporary)
+  if (largeSave || process.argv.includes('--portable')) {
+    await (await import('./verify-portable.mjs')).verifyPortable(browser, temporary, largeSave)
   } else {
   const page = await browser.newPage()
   const pageErrors = []

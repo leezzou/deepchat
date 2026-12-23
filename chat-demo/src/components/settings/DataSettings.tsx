@@ -6,6 +6,7 @@ import {
   type TranslationKey,
   type TranslationMessage,
 } from '../../i18n/index.js'
+import { CacheWriteError } from '../../shell/cacheBlob.js'
 import { useSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { listCompactions } from '../../services/chat/compactionIndex.js'
@@ -251,6 +252,8 @@ export function DataSettings({
     } catch (error) {
       if (error instanceof PostCommitRecoveryError) {
         setNotice({ key: 'historyRecoveryPending', error: true })
+      } else if (error instanceof CacheWriteError) {
+        setNotice({ key: 'backupCacheFailed', error: true })
       } else if (error instanceof SnapshotError) {
         setNotice({ key: 'backupSnapshotFailed', error: true })
       } else if (error instanceof BackupError) {
@@ -294,6 +297,9 @@ export function DataSettings({
             <div className="history-file" role="status">
               <strong>{latest.name}</strong>
               {t('backupFileDetails', { date: date(latest.createdAt), count: latest.sessionCount })}
+              {latest.byteSize != null && (latest.byteSize < 1048576
+                ? ` · ${Math.ceil(latest.byteSize / 1024)} KiB`
+                : ` · ${(latest.byteSize / 1048576).toFixed(2)} MiB`)}
             </div>
           )}
           <div className="history-actions">
@@ -306,7 +312,7 @@ export function DataSettings({
             </Button>
             {latest && (
               <Button disabled={busy} onClick={() => void run(saveLatestBackup)}>
-                {t('backupSave')}
+                {t('backupSave')}{backup.savePercent != null && ` ${backup.savePercent}%`}
               </Button>
             )}
             {latest && ['shared', 'download-requested'].includes(latest.saveStatus) && (

@@ -20,7 +20,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Transfers only the application's encrypted file and random connection probes. */
 @CapacitorPlugin(name = "WebDav")
 public class WebDavPlugin extends Plugin {
-    private static final int LIMIT = 32 * 1024 * 1024;
+    private static final int LIMIT = 1024 * 1024 * 1024;
     private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
     @PluginMethod
@@ -54,6 +54,7 @@ public class WebDavPlugin extends Plugin {
             String leaf = path.substring(path.lastIndexOf('/') + 1);
             if (probe ? !leaf.matches("\\.deepchat-probe-" + UUID_PATTERN) : !leaf.equals("deepchat-backup.dcb")) throw new IOException();
             if (!(method.equals("GET") || method.equals("PUT") || (probe && method.equals("DELETE")))) throw new IOException();
+            int limit = probe ? 32 : LIMIT;
             File cache = new File(getContext().getCacheDir(), name);
             connection = (HttpsURLConnection) url.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
@@ -68,20 +69,20 @@ public class WebDavPlugin extends Plugin {
             }
             if (method.equals("PUT")) {
                 long size = cache.length();
-                if (!cache.isFile() || size > LIMIT) throw new IOException();
+                if (!cache.isFile() || size > limit) throw new IOException();
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode((int) size);
                 connection.setRequestProperty("Content-Type", "application/octet-stream");
                 if (probe) connection.setRequestProperty("If-None-Match", "*");
                 try (InputStream input = new FileInputStream(cache); OutputStream output = connection.getOutputStream()) {
-                    copy(input, output);
+                    copy(input, output, limit);
                 }
             }
             int status = connection.getResponseCode();
             if (method.equals("GET") && status == 200) {
-                if (connection.getContentLength() > LIMIT) status = 413;
+                if (connection.getContentLength() > limit) status = 413;
                 else try (InputStream input = connection.getInputStream(); OutputStream output = new FileOutputStream(cache)) {
-                    copy(input, output);
+                    copy(input, output, limit);
                 }
             }
             JSObject result = new JSObject();
@@ -94,12 +95,12 @@ public class WebDavPlugin extends Plugin {
         }
     }
 
-    private static void copy(InputStream input, OutputStream output) throws IOException {
+    private static void copy(InputStream input, OutputStream output, int limit) throws IOException {
         byte[] buffer = new byte[32768];
         int count, total = 0;
         while ((count = input.read(buffer)) != -1) {
             total += count;
-            if (total > LIMIT || !SecurityPlugin.isUnlocked()) throw new IOException();
+            if (total > limit || !SecurityPlugin.isUnlocked()) throw new IOException();
             output.write(buffer, 0, count);
         }
     }

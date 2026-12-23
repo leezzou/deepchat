@@ -1,3 +1,4 @@
+import { BackupFiles } from '../../services/backup/backupFiles.js'
 import { useEffect, useRef, useState } from 'react'
 import { resolveLocale, useTranslate } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
@@ -59,8 +60,8 @@ const problems: Record<BackupProblem, [string, string]> = {
     'Unsupported backup format. Your local data is intact.',
   ],
   large: [
-    '加密备份超过 32 MiB，请使用本地历史导出。',
-    'Encrypted backups support up to 32 MiB. Use local history export for larger archives.',
+    '备份超过应用或服务器的大小限制，请使用本地历史导出，无需删除对话。',
+    'Backup exceeds the app or server limit. Export locally without deleting chats.',
   ],
   unavailable: [
     '当前环境不支持安全备份。请使用新版应用或 HTTPS 浏览器。',
@@ -105,6 +106,10 @@ export function WebDavSettings() {
     setConfirm(false)
     setError(false)
     const account = { folder, username, password }
+    // Release the original ZIP or downloaded ciphertext as soon as the
+    // independent output is complete, before upload or snapshot creation.
+    const input = new BackupFiles()
+    const output = new BackupFiles()
     try {
       if (action === 'test') {
         setStatus(t('正在测试目录读写…', 'Testing folder access…'))
@@ -117,8 +122,9 @@ export function WebDavSettings() {
           throw new PortableError('password')
         }
         setStatus(t('正在本机生成并加密备份…', 'Creating and encrypting backup locally…'))
-        const { zip, metadata } = await exportPortableHistory()
-        const sealed = await sealBackup(zip, metadata, phrase)
+        const { zip, metadata } = await exportPortableHistory(input)
+        const sealed = await sealBackup(zip, metadata, phrase, output)
+        await input.close()
         if (!mounted.current) {
           return
         }
@@ -134,7 +140,9 @@ export function WebDavSettings() {
         }
       } else {
         setStatus(t('正在下载并校验备份…', 'Downloading and verifying backup…'))
-        const { file, metadata } = await openBackup(await getEncryptedBackup(account), phrase)
+        const downloaded = await getEncryptedBackup(account, input)
+        const { file, metadata } = await openBackup(downloaded, phrase, output)
+        await input.close()
         if (!mounted.current) {
           return
         }
@@ -167,6 +175,7 @@ export function WebDavSettings() {
         }
       }
     } finally {
+      await Promise.all([input.close(), output.close()])
       running.current = false
       if (mounted.current) {
         setBusy(false)
@@ -262,8 +271,8 @@ export function WebDavSettings() {
           </details>
           <p>
             {t(
-              '上传会替换目录中的 deepchat-backup.dcb，最大 32 MiB。',
-              'Uploads replace deepchat-backup.dcb in this folder. Limit 32 MiB.'
+              '上传会替换目录中的 deepchat-backup.dcb，加密文件最大 1 GiB。请为临时文件和恢复快照预留空间。超过 32 MiB 的备份需在支持分块加密的新版中恢复。',
+              'Uploads replace deepchat-backup.dcb in this folder. Encrypted file limit 1 GiB. Leave space for temporary files and a recovery snapshot. Backups over 32 MiB require a version with chunked encryption to restore.'
             )}
           </p>
           <div className="dav-actions">

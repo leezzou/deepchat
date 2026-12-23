@@ -58,6 +58,8 @@ public class ChatSurfaceTest {
     private MainActivity activity;
     private AccountScreen screen;
 
+    @org.junit.Rule public final org.junit.rules.TestName testName = new org.junit.rules.TestName();
+
     @BeforeClass public static void installOfflineNetwork() throws Exception { OfflineHttps.install(); }
 
     @Before public void launchSignedOutActivity() throws Exception {
@@ -78,6 +80,8 @@ public class ChatSurfaceTest {
         // Never send test content via a user's API profile. The JS expression returns only a boolean.
         assumeFalse("Use a clean test installation", js("localStorage.getItem('chat-demo:api-key') !== null || "
                 + "(localStorage.getItem('chat-demo:api-profiles') || '[]') !== '[]' || localStorage.getItem('chat-demo:chat-source') === 'api'"));
+        // Local export must work offline without account refreshes during a long write.
+        if ("shareLargeBackupThroughAndroidBridge".equals(testName.getMethodName())) return;
         synchronized (host) {
             assumeFalse("Account changed during startup", host.signedIn() || host.status().getBoolean("pending"));
             field(DshAccountHost.class, "grant").set(host, grant);
@@ -92,6 +96,114 @@ public class ChatSurfaceTest {
             // The synthetic grant lives only in this activity's host and has never been persisted.
             if (scenario != null) scenario.close();
         } finally { net.finish(); }
+    }
+
+    // Only run on an isolated test install. Use add(), never overwrite an existing backup.
+    @Test public void shareLargeBackupThroughAndroidBridge() throws Exception {
+        int mib = Integer.parseInt(InstrumentationRegistry.getArguments().getString("backupMiB", "40"));
+        assertTrue(mib > 0 && mib <= 1024);
+        String name = "instrumentation-" + UUID.randomUUID() + ".zip";
+        java.io.File output = new java.io.File(activity.getCacheDir(), name);
+        boolean full = "true".equals(InstrumentationRegistry.getArguments().getString("fullHistory"));
+        if (full) {
+            // Explicit opt-in, emulator only. Seed an empty disposable profile in small transactions.
+            assertTrue(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk"));
+            assertTrue(js("(()=>{const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=no});"
+                    + "(async()=>{const backups=await req(indexedDB.open('chat-demo-backups'));"
+                    + "if(await req(backups.transaction('artifacts').objectStore('artifacts').count()))throw Error();"
+                    + "backups.close();const db=await req(indexedDB.open('chat-demo'));"
+                    + "for(const key of ['sessions','sessionsStaging','historyMeta'])"
+                    + "if(await req(db.transaction(key).objectStore(key).count()))throw Error();"
+                    + "const content='大文件备份验证0000'.repeat(21360);"
+                    + "for(let i=0;i<2000;i++){const id='scale-'+i;const row={id,title:id,createdAt:1,updatedAt:1};"
+                    + "const tx=db.transaction(['sessions','sessionSummaries'],'readwrite');"
+                    + "const done=new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=no});"
+                    + "tx.objectStore('sessions').add({...row,messages:[{id:'q',role:'user',createdAt:1,files:[],content:i+':'+content}]});"
+                    + "tx.objectStore('sessionSummaries').add({...row,fileIds:[],latestUsageAt:null});await done;}"
+                    + "db.close();window.fixtureReady=true})().catch(()=>window.fixtureError=true);return true})()"));
+        } else {
+            assertTrue(js("(()=>{const r=indexedDB.open('chat-demo-backups');r.onsuccess=()=>{"
+                    + "const tx=r.result.transaction('artifacts','readwrite');"
+                    + "const block=new Uint8Array(1048576);block.fill(173);"
+                    + "const blob=new Blob([...Array("+mib+").fill(new Blob([block])),new Uint8Array([1,2,3])]);"
+                    + "tx.objectStore('artifacts').add({id:'"+name+"',name:'"+name+"',createdAt:1,"
+                    + "sessionCount:2000,reason:'manual',saveStatus:'generated',blob},'latest');"
+                    + "tx.oncomplete=()=>{window.fixtureReady=true;r.result.close()};};return true})()"));
+        }
+        long deadline = SystemClock.elapsedRealtime() + 180000;
+        while (!js("window.fixtureReady")) {
+            assertFalse("need empty test profile and sufficient disk", js("window.fixtureError"));
+            assertTrue("large fixture did not commit", SystemClock.elapsedRealtime() < deadline);
+            SystemClock.sleep(250);
+        }
+        BlockingQueue<Intent> launches = new LinkedBlockingQueue<>();
+        IntentStubberRegistry.load(intent -> {
+            if (!Intent.ACTION_CHOOSER.equals(intent.getAction())) return null;
+            launches.add(intent);
+            return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
+        });
+        try {
+            onUi(() -> { activity.getBridge().getWebView().reload(); return null; });
+            dom("reloaded", "!window.fixtureReady && !!document.querySelector('main textarea')");
+            clickDom("drawer", "main button[aria-label^='打开边栏'],main button[aria-label^='Open sidebar']");
+            clickDom("settings", "button[aria-label='设置'],button[aria-label='Settings']");
+            for (String label : new String[]{"数据管理|Data", "导出历史备份|Export history backup",
+                    full ? "生成备份|Generate backup" : "保存 / 分享|Save / share"}) {
+                dom(label, "(()=>{const b=[...document.querySelectorAll('[data-route-position=front] button')]"
+                        + ".find(el=>el.getClientRects().length&&!el.disabled&&/^(?:"+label.replace("/", "\\/")+")$/.test(el.innerText.trim().split('\\n')[0]));"
+                        + "if(!b)return false;b.click();return true})()");
+            }
+            if (full) {
+                long limit = SystemClock.elapsedRealtime() + 600000;
+                while (!js("!!document.querySelector('.history-file strong')")) {
+                    assertTrue("generation failed or timed out", SystemClock.elapsedRealtime() < limit);
+                    SystemClock.sleep(500);
+                }
+                clickDom("save generated ZIP", ".history-actions button:nth-child(2)");
+            }
+            assertNotNull("Android share chooser", launches.poll(600, TimeUnit.SECONDS));
+            if (full) {
+                java.io.File[] archives = activity.getCacheDir().listFiles((dir, child) ->
+                    child.startsWith("deepseek_data-") && child.endsWith(".zip"));
+                assertNotNull(archives);
+                assertEquals(1, archives.length);
+                assertTrue(archives[0].length() > 1000000000L);
+                android.util.Log.i("BackupScale", "Saved " + archives[0].length() + " bytes");
+                try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archives[0])) {
+                    assertEquals(2002, zip.size());
+                    byte[] buffer = new byte[65536];
+                    for (int i=0; i<2000; i++) {
+                        java.util.zip.ZipEntry entry = zip.getEntry("chat_sessions/scale-" + i + ".json");
+                        assertNotNull(entry);
+                        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                        try (java.io.InputStream input = zip.getInputStream(entry)) {
+                            int n;
+                            while ((n = input.read(buffer)) != -1) crc.update(buffer, 0, n);
+                        }
+                        assertEquals(entry.getCrc(), crc.getValue());
+                    }
+                }
+                return;
+            }
+            assertEquals(mib * 1048576 + 3, output.length());
+            try (java.io.RandomAccessFile bytes = new java.io.RandomAccessFile(output, "r")) {
+                for (int i=0; i<mib * 4; i++) {
+                    bytes.seek(i * 262144);
+                    assertEquals(173, bytes.read());
+                }
+                bytes.seek(mib * 1048576);
+                assertEquals(1, bytes.read());
+                assertEquals(2, bytes.read());
+                assertEquals(3, bytes.read());
+            }
+        } finally {
+            IntentStubberRegistry.reset();
+            output.delete();
+            js("(()=>{const r=indexedDB.open('chat-demo-backups');r.onsuccess=()=>{"
+                + "const s=r.result.transaction('artifacts','readwrite').objectStore('artifacts');"
+                + "const a=s.get('latest');a.onsuccess=()=>{if(a.result?.id==='"+name+"')s.delete('latest')};"
+                + "r.result.close()};return true})()");
+        }
     }
 
     @Test public void composerRendersReplyWhileMessagesStreamIsStillOpen() throws Exception {

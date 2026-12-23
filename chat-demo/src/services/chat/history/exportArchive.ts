@@ -1,3 +1,4 @@
+import type { BackupFiles } from '../../backup/backupFiles.js'
 import * as db from '../db.js'
 import type { Session } from '../types.js'
 import { EXPORT_FORMAT_VERSION, type Manifest, type SessionIndexEntry } from './format.js'
@@ -14,10 +15,17 @@ const json = (value: unknown) => new Blob([JSON.stringify(value)], { type: 'appl
 export const exportArchive = async (
   sessions: Iterable<Session> | AsyncIterable<Session>,
   loadOriginal: (id: string) => Promise<Blob | undefined> = db.loadFile,
-  preserveIds = false
-): Promise<Blob> => {
+  preserveIds = false,
+  files?: BackupFiles
+): Promise<Blob> => writeArchive(entries(sessions, loadOriginal, preserveIds), files)
+
+async function* entries(
+  sessions: Iterable<Session> | AsyncIterable<Session>,
+  loadOriginal: (id: string) => Promise<Blob | undefined>,
+  preserveIds: boolean
+) {
   const manifest: Manifest = { export_format_version: EXPORT_FORMAT_VERSION }
-  const entries = [{ name: MANIFEST_PATH, blob: json(manifest) }]
+  yield { name: MANIFEST_PATH, blob: json(manifest) }
   const imageEntries: { name: string; blob: Blob }[] = []
   const index: SessionIndexEntry[] = []
   const originals = new Map<string, Blob | undefined>()
@@ -32,21 +40,25 @@ export const exportArchive = async (
       }
     }
     const images = new Map<string, Blob>()
-    const data = toSessionFile(session, ({ id, name, isImage }) => {
-      const blob = originals.get(id)
-      if (!blob || !isImage) {
-        return null
-      }
-      const path = imagePath(session.id, id, name)
-      images.set(path, blob)
-      return path
-    }, preserveIds)
-    entries.push({ name: sessionPath(session.id), blob: json(data) })
+    const data = toSessionFile(
+      session,
+      ({ id, name, isImage }) => {
+        const blob = originals.get(id)
+        if (!blob || !isImage) {
+          return null
+        }
+        const path = imagePath(session.id, id, name)
+        images.set(path, blob)
+        return path
+      },
+      preserveIds
+    )
+    yield { name: sessionPath(session.id), blob: json(data) }
     for (const [name, blob] of images) {
       imageEntries.push({ name, blob })
     }
     index.push(toIndexEntry(data))
   }
-  entries.push({ name: INDEX_PATH, blob: json(index) })
-  return writeArchive(entries.concat(imageEntries))
+  yield { name: INDEX_PATH, blob: json(index) }
+  yield* imageEntries
 }

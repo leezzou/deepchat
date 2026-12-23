@@ -1,3 +1,4 @@
+import type { BackupFiles } from '../backup/backupFiles.js'
 import { formatDate } from '../../utils/format.js'
 import { createId } from '../../utils/id.js'
 import { saveBlob } from '../../shell/saveFile.js'
@@ -142,7 +143,9 @@ export const saveLatestBackup = () =>
     }
     useBackupState.setState({ operation: 'saving' })
     try {
-      const result = await saveBlob(artifact.name, artifact.blob)
+      const result = await saveBlob(artifact.name, artifact.blob, (savePercent) =>
+        useBackupState.setState({ savePercent })
+      )
       // 已确认保存的副本不会因为再次下载而降为未确认。
       if (artifact.saveStatus !== 'confirmed') {
         artifact.saveStatus = result.status
@@ -151,7 +154,7 @@ export const saveLatestBackup = () =>
       }
       return result
     } finally {
-      useBackupState.setState({ operation: null })
+      useBackupState.setState({ operation: null, savePercent: undefined })
     }
   })
 
@@ -329,14 +332,14 @@ export const restoreSafetySnapshot = (): Promise<number> =>
   )
 
 /** Portable backup reuses the v3 ZIP writer, enabling stable message IDs so favorites travel. */
-export const exportPortableHistory = () =>
+export const exportPortableHistory = (files?: BackupFiles) =>
   enqueueBackup(async () => {
     if (!useChatStore.getState().ready) {
       throw new PortableError('local')
     }
     const metadata = capturePortableMetadata(currentIds())
     const { exportArchive } = await import('./history/exportArchive.js')
-    const zip = await exportArchive(readCurrentSessions(), db.loadFile, true)
+    const zip = await exportArchive(readCurrentSessions(), db.loadFile, true, files)
     return { zip, metadata }
   })
 
@@ -357,7 +360,7 @@ export const restorePortableHistory = (file: File, value: unknown, stillOpen = (
       const ids: string[] = []
       checkOpen()
       return replaceHistoryAndIndex(async () => {
-        await importArchive(file, directory, checkOpen, (session) => ids.push(session.id))
+        await importArchive(file, directory, checkOpen, (session) => ids.push(session.id), true)
         const metadata = validatePortableMetadata(value, ids)
         checkOpen()
         await preserveCurrentHistory('before-restore')

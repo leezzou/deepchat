@@ -13,6 +13,7 @@ export type BackupMetadata = {
   reason: 'manual' | 'automatic' | 'before-import' | 'before-clear' | 'before-restore'
   saveStatus: BackupSaveStatus
   savedAt?: number
+  byteSize?: number
 }
 export type BackupArtifact = BackupMetadata & { blob: Blob }
 export type SafetySnapshot = BackupMetadata & {
@@ -335,7 +336,8 @@ export const writeSafetySnapshot = (info: BackupMetadata, parts: AsyncIterable<S
     ? navigator.locks.request('chat-demo:safety-snapshot', () => stageSnapshot(info, parts))
     : stageSnapshot(info, parts)
 
-export const backupMetadata = (artifact: BackupMetadata): BackupMetadata => ({
+export const backupMetadata = (artifact: BackupMetadata & { blob?: Blob }): BackupMetadata => ({
+  ...(artifact.blob && { byteSize: artifact.blob.size }),
   id: artifact.id,
   name: artifact.name,
   createdAt: artifact.createdAt,

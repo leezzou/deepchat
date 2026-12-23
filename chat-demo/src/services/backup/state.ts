@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { BackupMetadata } from './storage.js'
 
 export const useBackupState = create<{
+  savePercent?: number
   ready: boolean
   operation: 'generating' | 'saving' | 'snapshot' | 'restoring' | null
   latest: BackupMetadata | null

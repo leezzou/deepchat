@@ -53,7 +53,9 @@ const readJson = async (entry: ArchiveEntry): Promise<unknown> => {
     try {
       return await parseJsonStream(entry.stream)
     } catch (error) {
-      if (error instanceof SyntaxError) return fail('backupInvalidJson')
+      if (error instanceof SyntaxError) {
+        return fail('backupInvalidJson')
+      }
       throw error
     }
   }
@@ -105,7 +107,8 @@ export const importArchive = async (
   file: ArchiveSource,
   directory: ArchiveDirectory,
   onProgress?: (processed: number, total: number) => void,
-  onSession?: (session: Session) => void
+  onSession?: (session: Session) => void,
+  temporarySource = false
 ): Promise<void> => {
   const imported = new Set<string>()
   const images = new Map<string, string>()
@@ -140,7 +143,9 @@ export const importArchive = async (
       await skipEntry(entry)
       return
     }
-    const owned = await readEntry(entry, Capacitor.getPlatform() === 'android')
+    // An OPFS download is removed when restore completes. IndexedDB must own
+    // the attachment bytes even in browsers that keep a reference to the source.
+    const owned = await readEntry(entry, temporarySource || Capacitor.getPlatform() === 'android')
     try {
       const type = imageType(new Uint8Array(await owned.blob.slice(0, 16).arrayBuffer()))
       const file = { id, blob: owned.blob.slice(0, owned.blob.size, type) }
@@ -151,7 +156,9 @@ export const importArchive = async (
       } else {
         pendingFiles.push(file)
         pendingBytes += file.blob.size
-        if (pendingFiles.length >= 8 || pendingBytes >= 16 * 1024 * 1024) await flushFiles()
+        if (pendingFiles.length >= 8 || pendingBytes >= 16 * 1024 * 1024) {
+          await flushFiles()
+        }
       }
       stored.set(id, type)
     } finally {

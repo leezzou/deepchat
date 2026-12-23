@@ -1,11 +1,13 @@
 // Invoked by verify-browser.mjs --portable. Two isolated Chrome profiles, real HTTPS PUT/GET/DELETE.
 import assert from 'node:assert/strict'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:https'
-import { readFile } from 'node:fs/promises'
+import { readFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
-export async function verifyPortable(browser, temporary) {
+export async function verifyPortable(browser, temporary, largeSave = false) {
   const key = path.join(temporary, 'tls.key'),
     cert = path.join(temporary, 'tls.crt')
   execFileSync(
@@ -28,6 +30,7 @@ export async function verifyPortable(browser, temporary) {
     { stdio: 'ignore' }
   )
   const remote = new Map()
+  const diskFile = path.join(temporary, 'webdav.dcb')
   const calls = []
   let cutDownload = false
   const server = createServer(
@@ -43,6 +46,15 @@ export async function verifyPortable(browser, temporary) {
             'Basic ' + Buffer.from('test:TEST_DAV_SECRET').toString('base64')
           ) {
             res.writeHead(401).end()
+            return
+          }
+          if (largeSave && url === '/dav/deepchat-backup.dcb') {
+            if (req.method === 'PUT') {
+              await pipeline(req, createWriteStream(diskFile))
+              res.writeHead(201).end()
+            } else {
+              await pipeline(createReadStream(diskFile), res)
+            }
             return
           }
           if (req.method === 'PUT') {
@@ -92,8 +104,12 @@ export async function verifyPortable(browser, temporary) {
   const origin = `https://127.0.0.1:${server.address().port}`
   const contexts = []
   async function device() {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true })
-    contexts.push(context)
+    const context = browser.newContext
+      ? await browser.newContext({ ignoreHTTPSErrors: true })
+      : browser
+    if (context !== browser) {
+      contexts.push(context)
+    }
     const page = await context.newPage()
     await page.goto(origin)
     await page.evaluate(async () => {
@@ -165,6 +181,30 @@ export async function verifyPortable(browser, temporary) {
   }
   try {
     const source = await device()
+    if (largeSave) {
+      const { verifyLargeSave, verifyMaximumTransfer } = await import('./verify-large-save.mjs')
+      source.on('console', (message) => process.stderr.write(message.text() + '\n'))
+      if (process.argv.includes('--full-history')) {
+        const { verifyFullHistory } = await import('./verify-large-save.mjs')
+        const checks = await source.evaluate(verifyFullHistory)
+        assert.deepEqual(calls, ['PUT', 'GET'])
+        process.stdout.write(JSON.stringify({ passed: checks.length, checks }, null, 2) + '\n')
+        return
+      }
+      const checks = await source.evaluate(verifyLargeSave)
+      const sizes = process.argv.includes('--private') ? [256] : [256, 1024]
+      for (const size of sizes) {
+        checks.push(...(await source.evaluate(verifyMaximumTransfer, size)))
+      }
+      assert.deepEqual(
+        calls,
+        Array(1 + sizes.length)
+          .fill(['PUT', 'GET'])
+          .flat()
+      )
+      process.stdout.write(JSON.stringify({ passed: checks.length, checks }, null, 2) + '\n')
+      return
+    }
     await source.evaluate(async () => {
       const m = window.testModules
       await seed('source')
@@ -210,7 +250,10 @@ export async function verifyPortable(browser, temporary) {
     assert.equal(restored.library.memories[0].text, 'memory source')
     assert.equal(restored.library.memories[0].sessionId, 'source')
     const folderNote = restored.library.memories.find((note) => note.text === 'folder note source')
-    assert.equal(folderNote.folderId, restored.library.folders.find((row) => row.name === 'source').id)
+    assert.equal(
+      folderNote.folderId,
+      restored.library.folders.find((row) => row.name === 'source').id
+    )
     assert.equal(folderNote.sessionId, null)
     assert.equal(restored.library.sessions[0].memoryEnabled, true)
     assert.equal(restored.library.sessions[0].chatMemoryEnabled, false)
@@ -322,6 +365,9 @@ export async function verifyPortable(browser, temporary) {
   } finally {
     for (const context of contexts) {
       await context.close()
+    }
+    if (largeSave) {
+      await unlink(diskFile).catch(() => {})
     }
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
