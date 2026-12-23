@@ -4,5 +4,5 @@
   "notes": "修复 Android 保存大备份时可能闪退的问题，新增备份大小和保存进度显示。加密 WebDAV 备份上限提升至 1 GiB，支持恢复旧版备份。超过 32 MiB 的加密备份需使用 1.0.58 或更高版本恢复。请为临时文件和恢复快照预留存储空间，无需删除对话。",
   "pageUrl": "https://gitee.com/yllzz/deepchat/releases/tag/v1.0.58",
   "apkUrl": "https://gitee.com/yllzz/deepchat/releases/download/v1.0.58/deepchat.apk",
-  "apkUrlFallback": "https://ghfast.top/https://github.com/leezzou/deepchat/releases/download/v1.0.58/deepchat.apk"
+  "apkUrlFallback": "https://github.com/leezzou/deepchat/releases/download/v1.0.58/deepchat.apk"
 }

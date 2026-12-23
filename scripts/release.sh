@@ -79,7 +79,7 @@ const manifest = {
   notes,
   pageUrl: `https://gitee.com/${giteeRepo}/releases/tag/v${version}`,
   apkUrl: `https://gitee.com/${giteeRepo}/releases/download/v${version}/deepchat.apk`,
-  apkUrlFallback: `https://ghfast.top/https://github.com/${githubRepo}/releases/download/v${version}/deepchat.apk`,
+  apkUrlFallback: `https://github.com/${githubRepo}/releases/download/v${version}/deepchat.apk`,
 };
 fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
 ' "$ROOT/update.json" "$VERSION" "$NOTES" "$GITEE_REPO" "$GITHUB_REPO"
